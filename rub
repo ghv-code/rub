@@ -1,0 +1,441 @@
+#!/bin/sh
+# DRuB - Recursive rule-based directory backup.
+# Copyright (C) 2025 noxonad
+#
+# This program is free software: you can redistribute it and/or modify
+# it under the terms of the GNU General Public License as published by
+# the Free Software Foundation, either version 3 of the License, or
+# (at your option) any later version.
+#
+# This program is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+# GNU General Public License for more details.
+#
+# You should have received a copy of the GNU General Public License
+# along with this program.  If not, see <https://www.gnu.org/licenses/>.
+
+# shellcheck disable=SC1090 # The idea is to load other sh files, warning irrelevant.
+
+show_help() {
+  echo "$APP_NAME - Recursive rule-based directory backup."
+  echo "Usage: $0 [OPTIONS]"
+  echo
+  echo "OPTIONS:"
+  echo "  -h, --help            Show this help message"
+  echo "  --version             Displays the script version"
+  echo "  -q, --quiet           Backup without printing information to STDOUT"
+  echo "  -v, --verbose         Display extra information"
+  echo "  -d, --dry-run         Run without executing the commands"
+  echo
+  echo "  $APP_NAME  Copyright (C) 2025-2026 $AUTHOR"
+  echo "This program comes with ABSOLUTELY NO WARRANTY."
+  echo "This is free software, and you are welcome to"
+  echo "redistribute it under certain conditions."
+}
+
+show_version() {
+  echo "$APP_NAME version $VERSION"
+  echo "Copyright (C) 2025-2026 $AUTHOR"
+  echo "This program comes with ABSOLUTELY NO WARRANTY."
+  echo "This is free software, and you are welcome to"
+  echo "redistribute it under certain conditions."
+}
+
+log_warning() {
+  if [ ! "$QUIET" ]; then
+    echo "WARNING: $1"
+  fi
+}
+
+log_verbose() {
+  if [ "$VERBOSE" ]; then
+    echo "$1"
+  fi
+}
+
+install() {
+  # Check for root permissions.
+  if [ "$(id -u)" -ne 0 ]; then
+    log_warning "You don't have enough permissions."
+    log_warning "Try to install this program as root."
+    return 1
+  fi
+
+  # Get the current file absolute path
+  CF=$(readlink -f "$0")
+  FORCE=$3
+
+  # Check if the script is installed
+  if [ -f "$INSTALL_PATH" ] && [ ! "$FORCE" ]; then
+    EVERSION=$(grep "^VERSION=" "$INSTALL_PATH" | sed 's/^VERSION=//')
+    # Check if the current version is newer
+    if [ "$(echo "$(echo "$VERSION" | tr -d ".") > $(echo "$EVERSION" | tr -d ".")" | bc)" -eq 1 ]; then
+      # The current version is newer, should update the script
+      cp "$CF" "$INSTALL_PATH"
+      chmod +x "$INSTALL_PATH"
+      echo "Successfully installed."
+      return 0
+    else
+      echo "A similar or newer version already installed. Exiting."
+      return 0
+    fi
+  fi
+
+  # The script is not installed.
+  # Install it.
+  echo "Installing."
+  cp "$CF" "$INSTALL_PATH"
+  chmod +x "$INSTALL_PATH"
+
+  echo "Updating man pages."
+  cp ./docs/rub.1 /usr/share/man/man1/rub.1
+  cp ./docs/rub.5 /usr/share/man/man5/rub.5
+  makewhatis /usr/local/share/man
+
+  echo "Successfully installed."
+}
+
+uninstall() {
+  # Check for root permissions.
+  if [ "$(id -u)" -ne 0 ]; then
+    log_warning "You don't have enough permissions."
+    log_warning "Try to install this program as root."
+    return 0
+  fi
+
+  if [ -f "$INSTALL_PATH" ]; then
+    rm "$INSTALL_PATH"
+  fi
+
+  echo "Updating man pages."
+  rm -f /usr/share/man/man1/rub.1
+  rm -f /usr/share/man/man5/rub.5
+  makewhatis /usr/local/share/man
+
+  echo "Successfully uninstalled."
+}
+
+set_sep_with_fallback() {
+  if [ -z "$1" ]; then
+    if [ ! "$QUIET" ] || [ "$QUIET" = "false" ]; then
+      echo "Unspecified separator in '$INPUT_PATH/$CONFIG_NAME'. Defaulting to ':'" >&2
+    fi
+    printf "%s" "$FALLBACK_SEP"
+  fi
+  printf "%s" "$1"
+}
+
+unset_default_vars() {
+  unset allow
+  unset ignore
+  unset sep
+  unset cmd
+  unset out
+  unset mode
+  unset order
+  unset noinput
+}
+
+get_children_paths() {
+  # No allow or ignore specified
+  # Should not look any further into folders
+  # The user might have set just a command to back up
+  # the current directory
+  if [ -z "$ignore" ] && [ -z "$allow" ]; then
+    return 0
+  fi
+
+  # Get the ignored paths first
+  # The allowed paths would check for ignored to skip
+  if [ -z "$ignore" ]; then
+    ignore=""
+  fi
+
+  # Ignoring all the files
+  if [ "$ignore" = "*" ]; then
+    return 0
+  fi
+
+  # Get a list of all allowed paths
+  # It also sets a separator to either the one given by the user
+  # or to the fallback one
+  if [ "$allow" = "*" ]; then # Allow all paths minus the ignored ones
+    for path in "$INPUT_PATH"/*; do
+      path=$(realpath "$path")
+      # Check if the directory is valid and has a config file
+      if [ -d "$path" ] && [ -f "$path/$CONFIG_NAME" ]; then
+        paths=$(printf "%s\n%s" "$paths" "$path")
+      fi
+    done
+  else # The user has defined a list of directories on their own
+    sep="$(set_sep_with_fallback "$sep")"
+    paths="$(realpath "$(echo "$INPUT_PATH/$allow" | sed "s/$sep/\n/g")")"
+  fi
+
+  # Files written in ignore by the user is assumingly not absolute path
+  # Should iterate thought all of them and make all of them absolute
+  # for further comparassion with the child paths
+  ignore="$(echo "$ignore" | sed "s/$sep/\n/g")"
+  while [ -n "$ignore" ]; do
+    ignore_path=$(echo "$ignore" | sed "1q;d")
+    ignore=$(echo "$ignore" | sed "1d")
+    ignores=$(printf "%s\n%s" "$ignores" "$(realpath "$ignore_path")")
+  done
+
+  # Get the allowed paths
+  # If allow not specified, it defaults to all directories
+  # Thus the user can specify just what files to ignore
+  # and it'll ignore just those files, catching the other files
+  if [ -z "$allow" ]; then
+    allow="*"
+  fi
+
+  # Get the real paths of the config file path + allow path
+  while [ -n "$paths" ]; do # Iterate through the allow list
+    path=$(echo "$paths" | sed "1q;d")
+    paths=$(echo "$paths" | sed "1d")
+    if [ -z "$path" ]; then
+      continue
+    fi
+    path=$(realpath "$path")
+    # Is included in the ignore file paths from the config file
+    # Should continue with the next loop without adding to the paths
+    if printf "%s" "$ignores" | grep -Fxq -- "$path"; then
+      continue
+    fi
+    # Check if the path is actually a directory and contains another rule file
+    if [ -d "$path" ] && [ -f "$path/$CONFIG_NAME" ]; then
+      LOCAL_PATHS=$(printf "%s\n%s" "$LOCAL_PATHS" "$(realpath "$path")")
+    fi
+  done
+
+  echo "$LOCAL_PATHS"
+}
+
+# Recursively make a backup of the current directory.
+#
+# If the current directory is a leaf, make a backup without
+# waiting for the child. Otherwise create new processes and
+# wait for them to finish before making the backup.
+make_recursive_backup() {
+  # INPUT_PATH is used to correctly display the error
+  # message for separator when no separator is defined.
+  INPUT_PATH="$1"
+  FILE_OUTS="$2"
+
+  # Change the directory in case it's important for the config
+  cd "$INPUT_PATH" || return
+
+  # Unset the vars before sourcing so that already existing
+  # variables won't unterfere with non-set config ones.
+  unset_default_vars
+
+  # Source the rule config file
+  log_verbose "Sourcing the configuration: '$INPUT_PATH/$CONFIG_NAME'"
+  . "$INPUT_PATH/$CONFIG_NAME"
+
+  sep="$(set_sep_with_fallback "$sep")"
+
+  # Prints the output files in the given fifo
+  # shellcheck disable=SC2094
+  if [ -n "$FILE_OUTS" ] && [ -n "$out" ]; then
+    log_verbose "Found out file: '$out' from '$INPUT_PATH/$CONFIG_NAME'"
+    sem --semaphorename "$FILE_OUTS" --id "$FILE_OUTS" -j1 echo "$INPUT_PATH/$out" | sed "s/$sep/\n/g" >"$FILE_OUTS" && echo "> wrote $FILE_OUTS" &
+  fi
+
+  children_path=$(get_children_paths "$INPUT_PATH")
+
+  tmp_file=$(mktemp)
+  if [ -z "$mode" ]; then
+    log_verbose "Set sync mode for '$INPUT_PATH/$CONFIG_NAME'"
+  else
+    log_verbose "Set $mode mode for '$INPUT_PATH/$CONFIG_NAME'"
+  fi
+  if [ "$mode" = "mixed" ]; then
+    if [ -z "$order" ]; then
+      log_warning "Selected 'mixed' mode but order of child not defined."
+      return
+    fi
+
+    order_list="$(echo "$order" | sed "s/$sep/\n/g")"
+
+    while [ -n "$order_list" ]; do
+      # Construct the async list
+      while true; do
+        child_path="$(echo "$order_list" | sed "1q;d")"
+        if [ -z "$child_path" ]; then
+          order_list="$(echo "$order_list" | sed "1d")"
+          if [ -z "$order_list" ]; then
+            break
+          fi
+          continue
+        fi
+        child_real_path="$(realpath "$child_path")"
+        order_list="$(echo "$order_list" | sed "1d")"
+        if [ -z "$child_real_path" ]; then
+          break
+        fi
+        make_recursive_backup "$child_real_path" "$tmp_file" &
+      done
+      wait
+      ins=$(sem --wait --id "$tmp_file" && cat "$tmp_file")
+    done
+  else # sync/async
+    while [ -n "$children_path" ]; do
+      child_path="$(echo "$children_path" | sed "1q;d")"
+      children_path="$(echo "$children_path" | sed "1d")"
+      if [ -z "$child_path" ]; then
+        continue
+      fi
+      child_path=$(realpath "$child_path")
+      make_recursive_backup "$child_path" "$tmp_file" &
+
+      # Sync mode. Wait for the child to finish the execution before running another child.
+      if [ -z "$mode" ] || [ "$mode" = "sync" ]; then
+        wait
+        ins=$(sem --semaphorename "$tmp_file" --id "$tmp_file" --wait && cat "$tmp_file")
+      fi
+    done
+  fi
+
+  # Wait for the child to execute
+  if [ "$mode" = "async" ]; then
+    wait
+    ins=$(sem --wait --id "$tmp_file" && cat "$tmp_file")
+  fi
+
+  if [ ! "$DRY_RUN" ]; then
+    # Execute the command
+    if [ -n "$cmd" ]; then
+      # The parent will use the children output.
+      # Load the script again with the children input paths
+      # in order to let the parent config file know
+      # about all the children out files.
+      if [ ! "$noinput" ]; then
+        # Format to prepare for config use
+        ins=$(echo "$ins" | sed "s/\n/$sep/g" | sed "s/.$//")
+        # Resource the config with $ins variable set.
+        . "$INPUT_PATH/$CONFIG_NAME"
+      fi
+      log_verbose "Executing; '$cmd' from '$INPUT_PATH/$CONFIG_NAME'"
+      eval "$cmd"
+    fi
+  else
+    if [ ! "$noinput" ]; then
+      # Format to prepare for config use
+      ins=$(echo "$ins" | sed "s/\n/$sep/g" | sed "s/.$//")
+      # Resource the config with $ins variable set.
+      . "$INPUT_PATH/$CONFIG_NAME"
+    fi
+    if [ -n "$cmd" ]; then
+      printf "Run '%s' from '%s'\n" "$cmd" "$INPUT_PATH"
+    fi
+  fi
+}
+
+main() {
+  CURRENT_PATH="$(realpath "$PWD")"
+
+  # Check if the initial configuration file is in the current directory
+  # Show some useful message if such a file isn't present.
+  if [ ! -f "$CURRENT_PATH/$CONFIG_NAME" ]; then
+    log_warning "Could not load the initial configuration file."
+    log_warning "Try creating one in the current folder under the '$CONFIG_NAME' name."
+    echo ""
+    show_help
+    return 1
+  fi
+
+  # Parse the path tree and execute the commands
+  tmp_file=$(mktemp)
+  if [ "$CONFIRM" ]; then
+    DRY_RUN=true
+    make_recursive_backup "$CURRENT_PATH"
+    printf "Do you want to continue? (Y/n) "
+    while true; do
+      read -r response
+      if [ "$response" = "n" ] || [ "$response" = 'N' ]; then
+        echo "Exiting."
+        return 0
+      fi
+      if [ "$response" = "y" ] || [ "$response" = "Y" ]; then
+        break
+      fi
+      echo "Could not understand."
+    done
+    unset DRY_RUN
+    make_recursive_backup "$CURRENT_PATH"
+  else
+    make_recursive_backup "$CURRENT_PATH"
+  fi
+}
+
+if [ -z "${__RUB_LOADED_BEFORE}" ]; then
+  __RUB_LOADED_BEFORE=1
+  (
+    # Defaults
+    VERSION=0.1.1
+    APP_NAME=rub
+    AUTHOR=ghv
+    INSTALL_PATH=/usr/bin/"$APP_NAME"
+    CONFIG_NAME=.rul
+    FALLBACK_SEP=:
+
+    . "$0"
+  )
+else
+  # Run the app only if it's called directly
+  case "$0" in
+  "rub" | *"/rub")
+    # Parse arguments
+    while [ $# -gt 0 ]; do
+      case "$1" in
+      -h | --help)
+        show_help
+        exit 0
+        ;;
+      --force)
+        FORCE=true
+        shift
+        ;;
+      --version)
+        show_version
+        exit 0
+        ;;
+      -v | --verbose)
+        VERBOSE=true
+        shift
+        ;;
+      -q | --quiet)
+        QUIET=true
+        shift
+        ;;
+      -a | --ask)
+        CONFIRM=true
+        shift
+        ;;
+      -d | --dry-run)
+        DRY_RUN=true
+        shift
+        ;;
+      install)
+        if [ "$2" = "--force" ]; then
+          FORCE=true
+        fi
+        install "$INSTALL_PATH" "$VERSION" "$FORCE"
+        exit 0
+        ;;
+      uninstall)
+        uninstall $INSTALL_PATH
+        exit 0
+        ;;
+      *)
+        shift
+        ;;
+      esac
+    done
+    main
+    ;;
+  esac
+fi

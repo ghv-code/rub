@@ -1,0 +1,48 @@
+.TH RUB 1 "July 2026" "rub 0.1.1" "User Commands"
+
+.SH NAME
+rub \- Recursive rule-based directory backup
+
+.SH SYNOPSIS
+.B rub
+.RI [ OPTIONS ]
+
+.SH DESCRIPTION
+.B rub
+Recursive rule-based directory backup utility. Rather than making backups for the whole directory, you can specify how a certain directory should be preserved from within that directory using .rul configuration files. The rules can specify to include subfolders, which, as well, would have their own configuration files. This allows the backup to be modular, since moving a folder to another place wouldn't change the principle of how the folder will self-perserve.
+
+.SH OPTIONS
+.TP
+.B -h, --help
+Show this help message
+.TP
+.B --version
+Displays the script version
+.TP
+.B -q, --quiet
+Backup without printing information to STDOUT
+.TP
+.B -v, --verbose
+Display extra information
+.TP
+.B -d, --dry-run
+Run without executing the commands
+
+.SH EXIT STATUS
+.TP
+On success, even it it throws warning, the exit status is 0. It is guaranteed for it to exit with 1 if the initial .rul file isn't set up. It can exit with other error status codes in case the commands described in the config files fail to execute.
+
+.SH KNOWN ISSUES
+.TP
+Security concern is completely on the user of this utility, since checking for potential malicious code is outside of the scope of this tool.
+
+.SH AUTHOR
+Vlad Gheorghița
+
+.SH COPYRIGHT
+Copyright (C) 2025-2026 Vlad Gheorghița
+
+.SH SEE ALSO
+.BR rub (5)
+.BR bash (1)
+.BR sh (1)

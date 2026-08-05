@@ -1,0 +1,167 @@
+.TH RUB.CONF 5 "July 2026" "rub 0.1.1" "File Formats"
+
+.SH NAME
+rub \- backup configuration for rub
+
+.SH SYNOPSIS
+rub
+
+.SH DESCRIPTION
+The configuration files, on the most basic level, represent regular sh scripts. They have an interface that exposes certain features to the application, and certain default variables the user can use. The details of how to obtain information about the specifics of backup is on the user.
+
+.SH FORMAT
+The rule file represent a shell script where you expose certains variables to declare what, how, and when certain actions to take place in order to get a backup of the files. Since the tool sources the rule file, all standards of shell command language applies.
+
+Below are described a list of variables the rule files can expose, as well as their possible values and definitions.
+
+.TP
+.B allow
+Either a list of directories separated by
+.BR sep ,
+or '*' if you want to include all subdirectories. The backup will be completed for subdirectories first, then for the current directory.
+.TP
+.B ignore
+Either a list of directories separated by
+.BR sep ,
+or '*' if you want to ignore all subdirectories. It ignores the given subdirectories, even if they're in
+.BR allow .
+.TP
+.B sep
+Single character that's used to separate directories in
+.BR allow ,
+.BR ignore ,
+.BR out .
+Default is ':'.
+.TP
+.B cmd
+What command should execute to effectively create the backup. It should be a valid command, else it'll throw the same error as the invalid command.
+.TP
+.B out
+Either a single directory or a list of directories separated by
+.BR sep character.
+Used to mark the output file or files that represents the final backup. The parent rule can use it later to create its own backup.
+.TP
+.B mode
+Describes what method should the utility use when walking recursively through directories. Can be:
+.BR sync ,
+.BR async ,
+or
+.BR mixed .
+
+.B async
+
+The order of the children doesn't matter. Run them all at once and wait for them to finish the execution.
+
+.B sync
+
+The backup of the children will be made sequentially.
+
+.B mixed
+
+The order can be controlled using the
+.B order
+variable. The backup of the children is executed in async group that are executed in sync mode.
+.TP
+.B order
+A list of directories that represent in what order it should walk recursively.
+
+If the mode is set to
+.BR mixed ,
+this should also be set to define the order of children execution. There are groups separated by 2
+.B sep
+(defined in the same config file or fall-backing to default) that are executed in order. The elements within a group are separated by a single
+.B sep
+and are run in parallel.
+
+For example the following order a:b:c::d:e::f:g, would result in a, b and c sub-paths being executed in the same time. After they are done, the d and e are executed in parallel next. Later f is executed after d and e are done, and g after f is done.
+.TP
+.B noinput
+Can be either set to anything or not set at all. If it's set, the rule won't use any child's output.
+
+.SH VARIABLES
+The configuration script can make use of some variables the tool exposes. Below are described what variables there are available.
+.TP
+.B $ins
+If
+.B noinput
+is not set, it should be a list of children directories separated by
+.BR sep .
+.TP
+.B $INPUT_PATH
+Path to the current configuration file.
+.TP
+.B $CONFIG_NAME
+Name of the configuration file. It is
+.B .rule
+by default.
+.TP
+.B $VERSION
+Current version of the tool.
+.TP
+.B $VERBOSE
+If the verbose flag is set, this variable is set as well, otherwise it's unset.
+.TP
+.B $QUIET
+If the quite flag is set, this variable is set as well, otherwise it's unset.
+.TP
+.B $CONFIRM
+If the user asks for a confirmation beforehand, this variable is set, otherwise unset.
+.TP
+.B $DRY_RUN
+If the dry run flag is set, this variable is set as well, otherwise it's unset.
+.TP
+.B $FALLBACK_SEP
+Default
+.B sep
+value.
+.TP
+.B $INSTALL_PATH
+Default tool installation path.
+
+.SH EXAMPLE
+You can use formatted current date to name the backup file accordingly:
+
+.nf
+current_date=$(date +"%Y%m%d")
+ignore=*
+noinput=true
+cmd="tar -czvf $current_date.tar.gz *"
+out="$current_date.tar.gz"
+.fi
+
+Or can use a root backup rule, that will get backups from photos and videos, each having their own rule of how you want to back up the respective folders.
+
+.nf
+# root/.rul
+sep=":"
+allow="photos:videos"
+cmd="mv $(echo '$ins' | tr ':' ' ') ."
+out="general.tar.gz"
+.fi
+
+.nf
+# root/photos/.rul
+ignore=*
+noinput=true
+cmd="tar -czvf photos.tar.gz *.png"
+out="photos.tar.gz"
+.fi
+
+.nf
+# root/videos/.rul
+ignore=*
+noinput=true
+cmd="tar -czvf videos.tar.gz *.mp4"
+out="videos.tar.gz"
+.fi
+
+.SH AUTHOR
+Vlad Gheorghița
+
+.SH COPYRIGHT
+Copyright (C) 2025-2026 Vlad Gheorghița
+
+.SH SEE ALSO
+.BR rub (1)
+.BR sh (1)
+.BR bash (1)
